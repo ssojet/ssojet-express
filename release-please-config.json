@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "40add2c7d0c40e27b97e9a4f26abb09d8e4f5909",
+  "packages": {
+    ".": {
+      "release-type": "node",
+      "package-name": "@ssojet/express",
+      "changelog-path": "CHANGELOG.md",
+      "bump-minor-pre-major": true,
+      "bump-patch-for-minor-pre-major": false
+    }
+  }
+}
