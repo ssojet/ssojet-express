@@ -1,6 +1,6 @@
 {
   "name": "@ssojet/express",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "Add SSOJet enterprise SSO login to an Express app in a few lines. Express 4 and 5.",
   "keywords": [
     "express",
