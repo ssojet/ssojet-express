@@ -1,0 +1,3 @@
+# Single-package repo. pnpm 10 stores build-script approvals here.
+onlyBuiltDependencies:
+  - esbuild
