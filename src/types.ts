@@ -1,0 +1,79 @@
+import type { SessionData, SSOJetConfigInput, UserClaims } from '@ssojet/server-js'
+import type { Request } from 'express'
+
+/** Value placed on `req.ssojet` for every request that passes through `ssojet()`. */
+export interface SSOJetRequestContext {
+  /** The verified ID token claims, or null when the request is not authenticated. */
+  user: UserClaims | null
+  isAuthenticated: boolean
+  /**
+   * The full decrypted session (includes tokens), or null. Server-side only:
+   * never serialize this into a response.
+   */
+  session: SessionData | null
+}
+
+/** Static authorization parameters, or a function computing them per login request. */
+export type AuthorizationParamsOption =
+  | Record<string, string>
+  | ((
+      req: Request,
+    ) => Record<string, string> | undefined | Promise<Record<string, string> | undefined>)
+
+/**
+ * Options for `ssojet()`. Every field is optional; anything omitted is read
+ * from the environment (`SSOJET_DOMAIN`, `SSOJET_CLIENT_ID`,
+ * `SSOJET_CLIENT_SECRET`, `APP_BASE_URL`, `SSOJET_SESSION_ENCRYPTION_KEY`).
+ * Explicit options always win.
+ */
+export interface SsojetOptions {
+  domain?: string
+  clientId?: string
+  clientSecret?: string
+  /** Public origin of this app, e.g. "https://myapp.com". Callback is `<appBaseUrl>/auth/callback`. */
+  appBaseUrl?: string
+  /** One or more session encryption keys. Decryption tries each; encryption uses the first. */
+  sessionSecrets?: string[]
+  scope?: string
+  /**
+   * Extra parameters appended to the authorization request. Pass an object for
+   * static values, or a function to compute them per login request. Passed to
+   * @ssojet/server-js unchanged; reserved OIDC parameters are rejected there.
+   */
+  authorizationParams?: AuthorizationParamsOption
+  clockToleranceSec?: number
+  sessionTtlSec?: number
+  /**
+   * Called when `/auth/callback` fails. The HTTP response is always the generic
+   * `{ "error": "authentication_failed" }`; use this hook to log the real cause.
+   * The error can embed attacker-controlled IdP text: never render it as HTML.
+   */
+  onError?: (error: unknown, req: Request) => void
+}
+
+/** Shape of the `/auth/session` JSON response. It never contains tokens. */
+export type SessionResponse =
+  | {
+      isAuthenticated: true
+      user: {
+        sub: string
+        email: string | null
+        name: string | null
+        claims: Record<string, unknown>
+      }
+      /** Unix seconds. Expiry of the access token held in the session. */
+      expiresAt: number
+    }
+  | { isAuthenticated: false; user: null }
+
+export type { SSOJetConfigInput }
+
+declare global {
+  // Express publishes its request augmentation point as a global namespace.
+  namespace Express {
+    interface Request {
+      /** Set by `ssojet()`. Always present on requests that passed through it. */
+      ssojet: SSOJetRequestContext
+    }
+  }
+}
