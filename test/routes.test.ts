@@ -126,11 +126,57 @@ describe.each(EXPRESS_VERSIONS)('$name', ({ create }) => {
       expect(res2.status).toBe(302)
     })
 
-    it('does not forward arbitrary query parameters to the IdP', async () => {
-      const res = await http(buildApp()).get('/auth/login?connection=acme&organization=org_1')
+    it('forwards connection_id, the parameter SSOJet routes on', async () => {
+      const res = await http(buildApp()).get('/auth/login?connection_id=conn_123')
       const url = new URL(res.headers.location as string)
-      expect(url.searchParams.has('connection')).toBe(false)
-      expect(url.searchParams.has('organization')).toBe(false)
+      expect(url.searchParams.get('connection_id')).toBe('conn_123')
+    })
+
+    it('forwards login_hint, connection, organization and prompt', async () => {
+      const res = await http(buildApp()).get(
+        '/auth/login?login_hint=ada%40acme.com&connection=acme&organization=org_1&prompt=login',
+      )
+      const url = new URL(res.headers.location as string)
+      expect(url.searchParams.get('login_hint')).toBe('ada@acme.com')
+      expect(url.searchParams.get('connection')).toBe('acme')
+      expect(url.searchParams.get('organization')).toBe('org_1')
+      expect(url.searchParams.get('prompt')).toBe('login')
+    })
+
+    it('does not forward parameters outside the allowlist', async () => {
+      const res = await http(buildApp()).get(
+        '/auth/login?redirect_uri=https://evil.example&foo=1&tenant=t1',
+      )
+      const url = new URL(res.headers.location as string)
+      expect(url.searchParams.get('redirect_uri')).toBe(`${APP_BASE_URL}/auth/callback`)
+      expect(url.searchParams.get('foo')).toBeNull()
+      expect(url.searchParams.get('tenant')).toBeNull()
+    })
+
+    it('ignores repeated or nested forms of a forwarded parameter', async () => {
+      const res = await http(buildApp()).get(
+        '/auth/login?connection_id=a&connection_id=b&login_hint[x]=y',
+      )
+      expect(res.status).toBe(302)
+      const url = new URL(res.headers.location as string)
+      expect(url.searchParams.has('connection_id')).toBe(false)
+      expect(url.searchParams.has('login_hint')).toBe(false)
+    })
+
+    it('lets static authorizationParams win over a forwarded parameter', async () => {
+      const app = buildApp({ ...TEST_OPTIONS, authorizationParams: { connection_id: 'pinned' } })
+      const res = await http(app).get('/auth/login?connection_id=visitor&login_hint=a%40b.c')
+      const url = new URL(res.headers.location as string)
+      expect(url.searchParams.getAll('connection_id')).toEqual(['pinned'])
+      expect(url.searchParams.get('login_hint')).toBe('a@b.c')
+    })
+
+    it('lets an authorizationParams function win over a forwarded parameter', async () => {
+      const app = buildApp({ ...TEST_OPTIONS, authorizationParams: () => ({ prompt: 'login' }) })
+      const res = await http(app).get('/auth/login?prompt=none&connection_id=conn_1')
+      const url = new URL(res.headers.location as string)
+      expect(url.searchParams.get('prompt')).toBe('login')
+      expect(url.searchParams.get('connection_id')).toBe('conn_1')
     })
 
     it('passes static authorizationParams through to the authorize URL', async () => {

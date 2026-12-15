@@ -15,6 +15,21 @@ const LOGIN_PATH = '/auth/login'
 const CALLBACK_PATH = '/auth/callback'
 const LOGOUT_PATH = '/auth/logout'
 const SESSION_PATH = '/auth/session'
+/**
+ * Query params forwarded from /auth/login to SSOJet, the same list as
+ * @ssojet/hono. `connection_id` sends the user straight to one customer's
+ * identity provider and `login_hint` routes by email domain; these are what
+ * `login({ connectionId, loginHint })` in @ssojet/react sends. `connection`
+ * and `organization` are kept so existing links pass them through unchanged.
+ * Anything else on the query string is ignored.
+ */
+const FORWARDED_LOGIN_PARAMS = [
+  'connection_id',
+  'connection',
+  'organization',
+  'login_hint',
+  'prompt',
+] as const
 
 interface Runtime {
   client: SSOJetClient
@@ -50,6 +65,28 @@ export function contextOf(req: Request): SSOJetRequestContext {
 
 function first(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
+}
+
+/**
+ * The allow-listed login params present on the query. Repeated or nested
+ * values (arrays, objects) are ignored, like a repeated `returnTo`.
+ */
+function forwardedLoginParams(query: Request['query']): Record<string, string> {
+  const params: Record<string, string> = {}
+  for (const key of FORWARDED_LOGIN_PARAMS) {
+    const value = first(query[key])
+    if (value !== undefined) params[key] = value
+  }
+  return params
+}
+
+/** Drop the keys the app has already set, so the app's value wins. */
+function without(
+  params: Record<string, string>,
+  taken: Record<string, string> | undefined,
+): Record<string, string> {
+  if (!taken) return params
+  return Object.fromEntries(Object.entries(params).filter(([key]) => !(key in taken)))
 }
 
 /**
@@ -103,13 +140,17 @@ export function ssojet(options: SsojetOptions = {}): RequestHandler {
 
   async function handleLogin(req: Request, res: Response): Promise<void> {
     const returnTo = first(req.query.returnTo)
-    const params =
+    // Precedence, lowest first: forwarded query params, then the app's
+    // authorizationParams (static object or per-request function). A visitor
+    // can never override a value the app set.
+    const configured =
       typeof options.authorizationParams === 'function'
         ? await options.authorizationParams(req)
-        : undefined
+        : options.authorizationParams
+    const params = { ...without(forwardedLoginParams(req.query), configured), ...configured }
     const { authorizationUrl, transactionCookie } = await client.startLogin({
       ...(returnTo ? { returnTo } : {}),
-      ...(params && Object.keys(params).length > 0 ? { authorizationParams: params } : {}),
+      ...(Object.keys(params).length > 0 ? { authorizationParams: params } : {}),
     })
     writeTransactionCookie(res, transactionCookie, runtime.secure)
     res.set('Cache-Control', 'no-store')

@@ -37,8 +37,10 @@ export interface SsojetOptions {
   scope?: string
   /**
    * Extra parameters appended to the authorization request. Pass an object for
-   * static values, or a function to compute them per login request. Passed to
-   * @ssojet/server-js unchanged; reserved OIDC parameters are rejected there.
+   * static values, or a function to compute them per login request. A key set
+   * here wins over the same key forwarded from the `/auth/login` query
+   * (`connection_id`, `login_hint`, `connection`, `organization`, `prompt`).
+   * Reserved OIDC parameters are rejected by @ssojet/server-js.
    */
   authorizationParams?: AuthorizationParamsOption
   clockToleranceSec?: number
