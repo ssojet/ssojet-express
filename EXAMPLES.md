@@ -92,8 +92,11 @@ app.use('/api/v1', api) // an unauthenticated browser visit to /api/v1/me return
 
 ## 5. Pass extra login parameters
 
-`authorizationParams` is passed unchanged to `@ssojet/server-js`. Use an object
-for fixed values, or a function to compute them for each login.
+`/auth/login` already forwards `connection_id`, `login_hint`, `connection`,
+`organization` and `prompt` from its query string, so
+`/auth/login?login_hint=ada%40acme.com` needs no code. For anything else, use
+`authorizationParams`: an object for fixed values, or a function to compute them
+for each login. A key it sets wins over the same key on the query.
 
 ```ts
 app.use(
