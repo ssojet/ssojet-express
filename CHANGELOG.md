@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/ssojet/ssojet-express/compare/express-v0.1.1...express-v0.2.0) (2026-12-15)
+
+
+### Features
+
+* forward connection_id and login_hint from /auth/login ([9c69b46](https://github.com/ssojet/ssojet-express/commit/9c69b46abcd4d3f821bffb8ad104e5c4e3daf751))
+* forward connection_id and login_hint from /auth/login ([9805f5a](https://github.com/ssojet/ssojet-express/commit/9805f5afef92eddd3a20718e2d60aade7fb2e12c))
+
 ## [0.1.1](https://github.com/ssojet/ssojet-express/compare/express-v0.1.0...express-v0.1.1) (2026-12-15)
 
 
