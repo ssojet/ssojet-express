@@ -138,7 +138,7 @@ Browser ◀── session cookie ───────┘◀── /auth/callbac
 
 | Route | Behavior |
 |---|---|
-| `GET /auth/login?returnTo=/path` | Redirects to SSOJet. `returnTo` must be a same-site path, otherwise it becomes `/`. |
+| `GET /auth/login?returnTo=/path` | Redirects to SSOJet. `returnTo` must be a same-site path, otherwise it becomes `/`. Also forwards `connection_id`, `login_hint`, `connection`, `organization` and `prompt` (see [Per-customer login](#per-customer-login)). |
 | `GET /auth/callback` | Completes login, sets the session cookie, redirects to `returnTo`. Failures return `400` or `500` with `{ "error": "authentication_failed" }`. |
 | `GET /auth/logout?returnTo=/path` | Clears the cookies and redirects. |
 | `GET /auth/session` | Always `200` JSON, never cached, never contains tokens. See below. |
@@ -187,12 +187,30 @@ Every option is optional. Missing values are read from the environment.
 | `appBaseUrl` | `APP_BASE_URL` | Public origin of your app. |
 | `sessionSecrets` | `SSOJET_SESSION_ENCRYPTION_KEY` | Array of keys. The first encrypts, all decrypt (rotation). 32+ characters each. |
 | `scope` | | Default `openid profile email offline_access`. |
-| `authorizationParams` | | Object, or `(req) => object` evaluated per login. Passed unchanged to `@ssojet/server-js`. |
+| `authorizationParams` | | Object, or `(req) => object` evaluated per login. Passed to `@ssojet/server-js`; a key set here wins over the same key forwarded from the `/auth/login` query. |
 | `clockToleranceSec` | | Default 60. |
 | `sessionTtlSec` | | Default 86400 (24 hours). |
 | `onError` | | `(error, req) => void`, called when `/auth/callback` fails. Use it to log the cause. |
 
 Configuration is validated when `ssojet()` is called, so a missing variable fails at startup, not on the first login.
+
+### Per-customer login
+
+`/auth/login` forwards these query parameters to SSOJet, the same list as `@ssojet/hono`:
+`connection_id`, `login_hint`, `connection`, `organization` and `prompt`. Anything else on
+the query string is ignored.
+
+- `connection_id` sends the user straight to one customer's identity provider.
+- `login_hint` takes the user's email and routes to the organization that owns its domain.
+
+```html
+<a href="/auth/login?login_hint=ada%40acme.com&returnTo=/dashboard">Continue with SSO</a>
+<a href="/auth/login?connection_id=YOUR_CONNECTION_ID">Sign in with Acme</a>
+```
+
+This is what `login({ connectionId, loginHint })` in [`@ssojet/react`](https://github.com/ssojet/ssojet-react) sends.
+A value set in `authorizationParams` always wins over the same parameter on the query, so a
+visitor cannot change a connection you pinned.
 
 ## Cookies
 
