@@ -3,10 +3,11 @@ import { PassThrough } from 'node:stream'
 import { clearDiscoveryCache, clearJwksCache } from '@ssojet/server-js'
 import express from 'express'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ssojet } from '../src/index.js'
+import { ConfigError, ssojet } from '../src/index.js'
 import {
   BodyTooLargeError,
-  isSameOriginRequest,
+  isAllowedLogoutRequest,
+  parseTrustedOrigins,
   readLimitedBody,
   resetGetLogoutWarning,
 } from '../src/logout.js'
@@ -40,7 +41,7 @@ afterEach(() => {
   warn.mockRestore()
 })
 
-describe('isSameOriginRequest', () => {
+describe('isAllowedLogoutRequest', () => {
   const app = 'https://myapp.com'
   it.each([
     [{ 'sec-fetch-site': 'same-origin' }, true],
@@ -60,7 +61,54 @@ describe('isSameOriginRequest', () => {
     [{ origin: [app, app] }, false],
     [{}, false],
   ])('%j -> %s', (headers, expected) => {
-    expect(isSameOriginRequest(headers, app)).toBe(expected)
+    expect(isAllowedLogoutRequest(headers, app)).toBe(expected)
+  })
+
+  const trusted = new Set(['https://spa.example.com'])
+  it.each([
+    [{ 'sec-fetch-site': 'cross-site', origin: 'https://spa.example.com' }, true],
+    [{ 'sec-fetch-site': 'same-site', origin: 'https://spa.example.com' }, true],
+    [{ 'sec-fetch-site': 'cross-site', origin: 'https://evil.com' }, false],
+    [{ 'sec-fetch-site': 'cross-site', origin: app }, false],
+    [{ 'sec-fetch-site': 'cross-site' }, false],
+    [{ 'sec-fetch-site': 'cross-site', referer: 'https://spa.example.com/' }, false],
+    [{ origin: 'https://spa.example.com' }, true],
+    [{ origin: app }, true],
+    [{ origin: 'https://evil.com' }, false],
+    [{ referer: 'https://spa.example.com/account' }, true],
+    [{ referer: 'https://evil.com/' }, false],
+  ])('with trustedOrigins: %j -> %s', (headers, expected) => {
+    expect(isAllowedLogoutRequest(headers, app, trusted)).toBe(expected)
+  })
+})
+
+describe('parseTrustedOrigins', () => {
+  it('accepts bare https origins and http on localhost', () => {
+    const list = [
+      'https://app.example.com',
+      'https://app.example.com:8443',
+      'http://localhost:5173',
+      'http://127.0.0.1:3000',
+      'http://[::1]:3000',
+    ]
+    expect([...parseTrustedOrigins(list)]).toEqual(list)
+    expect(parseTrustedOrigins(undefined).size).toBe(0)
+  })
+
+  it.each([
+    'https://app.example.com/',
+    'https://app.example.com/path',
+    'https://app.example.com?x=1',
+    'https://user@app.example.com',
+    'HTTPS://APP.EXAMPLE.COM',
+    'http://app.example.com',
+    'app.example.com',
+    'not a url',
+    '',
+    '*',
+  ])('rejects %j with a ConfigError naming it', (entry) => {
+    expect(() => parseTrustedOrigins([entry])).toThrow(ConfigError)
+    expect(() => parseTrustedOrigins([entry])).toThrow(JSON.stringify(entry))
   })
 })
 
@@ -113,14 +161,21 @@ describe.each(EXPRESS_VERSIONS)('$name', ({ create }) => {
     return app
   }
 
-  describe('POST /auth/logout', () => {
+  function postApp(
+    logout: NonNullable<typeof TEST_OPTIONS.logout> = {},
+    setup?: (app: ReturnType<typeof express>) => void,
+  ) {
+    return buildApp({ ...TEST_OPTIONS, logout: { handlePost: true, ...logout } }, setup)
+  }
+
+  describe('POST /auth/logout with handlePost: true', () => {
     it.each([
       ['Sec-Fetch-Site: same-origin', { 'Sec-Fetch-Site': 'same-origin' }],
       ['Sec-Fetch-Site: none', { 'Sec-Fetch-Site': 'none' }],
       ['a same-origin Origin', { Origin: APP_BASE_URL }],
       ['a same-origin Referer', { Referer: `${APP_BASE_URL}/account` }],
     ])('logs out and redirects 303 with %s', async (_name, headers) => {
-      const app = buildApp()
+      const app = postApp()
       const { session } = await completeLogin(app, mock)
       const res = await http(app).post('/auth/logout').set(headers).set('Cookie', session)
       expect(res.status).toBe(303)
@@ -139,7 +194,7 @@ describe.each(EXPRESS_VERSIONS)('$name', ({ create }) => {
       ['a cross-site Referer', { Referer: 'https://evil.com/page' }],
       ['no origin headers', {}],
     ])('refuses %s with 403 and leaves the session alone', async (_name, headers) => {
-      const app = buildApp()
+      const app = postApp()
       const { session } = await completeLogin(app, mock)
       const res = await http(app)
         .post('/auth/logout')
@@ -157,7 +212,7 @@ describe.each(EXPRESS_VERSIONS)('$name', ({ create }) => {
     })
 
     it('reads returnTo from a urlencoded form field', async () => {
-      const res = await http(buildApp())
+      const res = await http(postApp())
         .post('/auth/logout')
         .set('Origin', APP_BASE_URL)
         .type('form')
@@ -167,14 +222,14 @@ describe.each(EXPRESS_VERSIONS)('$name', ({ create }) => {
     })
 
     it('reads returnTo from the query string', async () => {
-      const res = await http(buildApp())
+      const res = await http(postApp())
         .post('/auth/logout?returnTo=%2Fgoodbye')
         .set('Origin', APP_BASE_URL)
       expect(res.headers.location).toBe(`${APP_BASE_URL}/goodbye`)
     })
 
     it('prefers the form field over the query string', async () => {
-      const res = await http(buildApp())
+      const res = await http(postApp())
         .post('/auth/logout?returnTo=%2Fquery')
         .set('Origin', APP_BASE_URL)
         .type('form')
@@ -183,7 +238,7 @@ describe.each(EXPRESS_VERSIONS)('$name', ({ create }) => {
     })
 
     it('uses a body the app already parsed with express.urlencoded()', async () => {
-      const app = buildApp(TEST_OPTIONS, (a) => a.use(express.urlencoded({ extended: false })))
+      const app = postApp({}, (a) => a.use(express.urlencoded({ extended: false })))
       const res = await http(app)
         .post('/auth/logout')
         .set('Origin', APP_BASE_URL)
@@ -196,14 +251,14 @@ describe.each(EXPRESS_VERSIONS)('$name', ({ create }) => {
     it.each(['https://evil.com', '//evil.com', '/\\evil.com', 'javascript:alert(1)'])(
       'collapses a hostile returnTo (%s) to /',
       async (returnTo) => {
-        const form = await http(buildApp())
+        const form = await http(postApp())
           .post('/auth/logout')
           .set('Origin', APP_BASE_URL)
           .type('form')
           .send(new URLSearchParams({ returnTo }).toString())
         expect(form.status).toBe(303)
         expect(form.headers.location).toBe(`${APP_BASE_URL}/`)
-        const query = await http(buildApp())
+        const query = await http(postApp())
           .post('/auth/logout')
           .query({ returnTo })
           .set('Origin', APP_BASE_URL)
@@ -212,7 +267,7 @@ describe.each(EXPRESS_VERSIONS)('$name', ({ create }) => {
     )
 
     it('ignores a repeated returnTo form field', async () => {
-      const res = await http(buildApp())
+      const res = await http(postApp())
         .post('/auth/logout')
         .set('Origin', APP_BASE_URL)
         .type('form')
@@ -221,9 +276,9 @@ describe.each(EXPRESS_VERSIONS)('$name', ({ create }) => {
     })
 
     it('accepts an empty body and a non-form body', async () => {
-      const empty = await http(buildApp()).post('/auth/logout').set('Origin', APP_BASE_URL)
+      const empty = await http(postApp()).post('/auth/logout').set('Origin', APP_BASE_URL)
       expect(empty.status).toBe(303)
-      const json = await http(buildApp())
+      const json = await http(postApp())
         .post('/auth/logout')
         .set('Origin', APP_BASE_URL)
         .send({ returnTo: '/ignored' })
@@ -232,7 +287,7 @@ describe.each(EXPRESS_VERSIONS)('$name', ({ create }) => {
     })
 
     it('refuses a form body over the size cap with 413', async () => {
-      const res = await http(buildApp())
+      const res = await http(postApp())
         .post('/auth/logout')
         .set('Origin', APP_BASE_URL)
         .type('form')
@@ -243,7 +298,7 @@ describe.each(EXPRESS_VERSIONS)('$name', ({ create }) => {
 
     it('redirects to the IdP end_session_endpoint when advertised', async () => {
       mock.supportsEndSession = true
-      const app = buildApp()
+      const app = postApp()
       const { session } = await completeLogin(app, mock)
       const res = await http(app)
         .post('/auth/logout')
@@ -267,9 +322,92 @@ describe.each(EXPRESS_VERSIONS)('$name', ({ create }) => {
     })
 
     it('does not print the GET deprecation warning', async () => {
-      await http(buildApp()).post('/auth/logout').set('Origin', APP_BASE_URL)
+      await http(postApp()).post('/auth/logout').set('Origin', APP_BASE_URL)
       expect(warn).not.toHaveBeenCalled()
     })
+  })
+
+  describe('POST /auth/logout with default options', () => {
+    it('backward compatibility: an app-defined POST /auth/logout still runs', async () => {
+      const app = buildApp(TEST_OPTIONS, (a) => {
+        a.use(ssojet(TEST_OPTIONS))
+        a.post('/auth/logout', (_req, res) => {
+          res.status(200).send('app-owned')
+        })
+      })
+      const { session } = await completeLogin(app, mock)
+      const res = await http(app)
+        .post('/auth/logout')
+        .set('Origin', 'https://evil.com')
+        .set('Cookie', session)
+      expect(res.status).toBe(200)
+      expect(res.text).toBe('app-owned')
+      expect(findCookie(setCookies(res), '__ssojet_session')).toBeUndefined()
+    })
+
+    it('backward compatibility: passes POST through to the app (404 when it has no route)', async () => {
+      const res = await http(buildApp()).post('/auth/logout').set('Origin', APP_BASE_URL)
+      expect(res.status).toBe(404)
+      expect(findCookie(setCookies(res), '__ssojet_session')).toBeUndefined()
+    })
+
+    it('is served when allowGet is false, which implies handlePost', async () => {
+      const res = await http(buildApp({ ...TEST_OPTIONS, logout: { allowGet: false } }))
+        .post('/auth/logout')
+        .set('Origin', APP_BASE_URL)
+      expect(res.status).toBe(303)
+    })
+
+    it('refuses allowGet: false with handlePost: false at startup', () => {
+      expect(() =>
+        ssojet({ ...TEST_OPTIONS, logout: { allowGet: false, handlePost: false } }),
+      ).toThrow(ConfigError)
+    })
+  })
+
+  describe('POST /auth/logout with trustedOrigins', () => {
+    const SPA = 'https://spa.example.com'
+    const trustedApp = () => postApp({ trustedOrigins: [SPA] })
+
+    it.each([
+      ['Sec-Fetch-Site: cross-site', { 'Sec-Fetch-Site': 'cross-site', Origin: SPA }],
+      ['Sec-Fetch-Site: same-site', { 'Sec-Fetch-Site': 'same-site', Origin: SPA }],
+      ['Origin only', { Origin: SPA }],
+      ['Referer only', { Referer: `${SPA}/account` }],
+    ])('accepts a trusted origin with %s', async (_name, headers) => {
+      const app = trustedApp()
+      const { session } = await completeLogin(app, mock)
+      const res = await http(app).post('/auth/logout').set(headers).set('Cookie', session)
+      expect(res.status).toBe(303)
+      expect(findCookie(setCookies(res), '__ssojet_session')).toMatch(CLEARED)
+    })
+
+    it.each([
+      ['an untrusted Origin', { 'Sec-Fetch-Site': 'cross-site', Origin: 'https://evil.com' }],
+      ['Sec-Fetch-Site: cross-site without Origin', { 'Sec-Fetch-Site': 'cross-site' }],
+      [
+        'a trusted Referer with Sec-Fetch-Site: cross-site',
+        {
+          'Sec-Fetch-Site': 'cross-site',
+          Referer: `${SPA}/`,
+        },
+      ],
+    ])('refuses %s with 403', async (_name, headers) => {
+      const app = trustedApp()
+      const { session } = await completeLogin(app, mock)
+      const res = await http(app).post('/auth/logout').set(headers).set('Cookie', session)
+      expect(res.status).toBe(403)
+      expect(findCookie(setCookies(res), '__ssojet_session')).toBeUndefined()
+    })
+
+    it.each(['https://spa.example.com/', 'http://spa.example.com', 'spa.example.com'])(
+      'refuses the bad entry %s at startup',
+      (entry) => {
+        expect(() =>
+          ssojet({ ...TEST_OPTIONS, logout: { handlePost: true, trustedOrigins: [entry] } }),
+        ).toThrow(ConfigError)
+      },
+    )
   })
 
   describe('GET /auth/logout', () => {
