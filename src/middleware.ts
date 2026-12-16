@@ -1,4 +1,4 @@
-import { CallbackError, type SessionData, SSOJetClient } from '@ssojet/server-js'
+import { CallbackError, ConfigError, type SessionData, SSOJetClient } from '@ssojet/server-js'
 import type { Request, RequestHandler, Response } from 'express'
 import { resolveConfigInput } from './config.js'
 import {
@@ -11,9 +11,10 @@ import {
 } from './cookies.js'
 import {
   BodyTooLargeError,
+  isAllowedLogoutRequest,
   isFormContentType,
-  isSameOriginRequest,
   MAX_LOGOUT_BODY_BYTES,
+  parseTrustedOrigins,
   readLimitedBody,
   returnToFromForm,
   warnGetLogoutOnce,
@@ -100,7 +101,8 @@ function without(
 
 /**
  * Express middleware serving `/auth/login`, `/auth/callback`, `/auth/logout`
- * (POST, and GET unless `logout.allowGet` is false) and `/auth/session`, and exposing `req.ssojet` on every other request.
+ * (GET unless `logout.allowGet` is false, POST when `logout.handlePost` is
+ * true) and `/auth/session`, and exposing `req.ssojet` on every other request.
  *
  * Mount it at the root of the app (or a Router mounted at the root): the
  * callback URL registered with SSOJet is always `<appBaseUrl>/auth/callback`.
@@ -112,6 +114,16 @@ export function ssojet(options: SsojetOptions = {}): RequestHandler {
   const appOrigin = new URL(client.config.appBaseUrl).origin
   const allowGetLogout = options.logout?.allowGet ?? true
   const warnOnGetLogout = options.logout?.warnOnGet ?? true
+  // Off by default in 0.x so an app's own POST /auth/logout keeps running.
+  // Turning GET off without saying otherwise implies the POST route.
+  const servePostLogout = options.logout?.handlePost ?? !allowGetLogout
+  if (!allowGetLogout && !servePostLogout) {
+    throw new ConfigError(
+      'logout.allowGet: false with logout.handlePost: false leaves no logout route. ' +
+        'Set logout.handlePost to true.',
+    )
+  }
+  const trustedOrigins = parseTrustedOrigins(options.logout?.trustedOrigins)
 
   async function handle(req: Request, res: Response): Promise<boolean> {
     runtimeByRequest.set(req, runtime)
@@ -139,7 +151,7 @@ export function ssojet(options: SsojetOptions = {}): RequestHandler {
           return true
       }
     }
-    if (req.method === 'POST' && req.path === LOGOUT_PATH) {
+    if (servePostLogout && req.method === 'POST' && req.path === LOGOUT_PATH) {
       await handlePostLogout(req, res)
       return true
     }
@@ -148,13 +160,14 @@ export function ssojet(options: SsojetOptions = {}): RequestHandler {
   }
 
   /**
-   * POST /auth/logout. Same-origin only (see logout.ts for the rules); a
+   * POST /auth/logout, served when `logout.handlePost` is on. Same-origin (or
+   * a trusted origin) only, see logout.ts for the rules; a
    * refused request gets 403 and its cookies are left untouched. `returnTo`
    * comes from a urlencoded form field, else the query string.
    */
   async function handlePostLogout(req: Request, res: Response): Promise<void> {
     res.set('Cache-Control', 'no-store')
-    if (!isSameOriginRequest(req.headers, appOrigin)) {
+    if (!isAllowedLogoutRequest(req.headers, appOrigin, trustedOrigins)) {
       res.status(403).json({ error: 'forbidden' })
       return
     }
