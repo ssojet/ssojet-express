@@ -9,6 +9,15 @@ import {
   writeSessionCookie,
   writeTransactionCookie,
 } from './cookies.js'
+import {
+  BodyTooLargeError,
+  isFormContentType,
+  isSameOriginRequest,
+  MAX_LOGOUT_BODY_BYTES,
+  readLimitedBody,
+  returnToFromForm,
+  warnGetLogoutOnce,
+} from './logout.js'
 import type { SessionResponse, SSOJetRequestContext, SsojetOptions } from './types.js'
 
 const LOGIN_PATH = '/auth/login'
@@ -91,7 +100,7 @@ function without(
 
 /**
  * Express middleware serving `/auth/login`, `/auth/callback`, `/auth/logout`
- * and `/auth/session`, and exposing `req.ssojet` on every other request.
+ * (POST, and GET unless `logout.allowGet` is false) and `/auth/session`, and exposing `req.ssojet` on every other request.
  *
  * Mount it at the root of the app (or a Router mounted at the root): the
  * callback URL registered with SSOJet is always `<appBaseUrl>/auth/callback`.
@@ -100,6 +109,9 @@ function without(
 export function ssojet(options: SsojetOptions = {}): RequestHandler {
   const client = new SSOJetClient(resolveConfigInput(options, process.env))
   const runtime: Runtime = { client, secure: client.config.appBaseUrl.startsWith('https:') }
+  const appOrigin = new URL(client.config.appBaseUrl).origin
+  const allowGetLogout = options.logout?.allowGet ?? true
+  const warnOnGetLogout = options.logout?.warnOnGet ?? true
 
   async function handle(req: Request, res: Response): Promise<boolean> {
     runtimeByRequest.set(req, runtime)
@@ -112,7 +124,14 @@ export function ssojet(options: SsojetOptions = {}): RequestHandler {
           await handleCallback(req, res)
           return true
         case LOGOUT_PATH:
-          await handleLogout(req, res)
+          if (!allowGetLogout) {
+            res.set('Allow', 'POST')
+            res.set('Cache-Control', 'no-store')
+            res.status(405).json({ error: 'method_not_allowed' })
+            return true
+          }
+          if (warnOnGetLogout) warnGetLogoutOnce()
+          await handleLogout(req, res, first(req.query.returnTo), 302)
           return true
         case SESSION_PATH:
           await populateSession(req)
@@ -120,8 +139,42 @@ export function ssojet(options: SsojetOptions = {}): RequestHandler {
           return true
       }
     }
+    if (req.method === 'POST' && req.path === LOGOUT_PATH) {
+      await handlePostLogout(req, res)
+      return true
+    }
     await populateSession(req)
     return false
+  }
+
+  /**
+   * POST /auth/logout. Same-origin only (see logout.ts for the rules); a
+   * refused request gets 403 and its cookies are left untouched. `returnTo`
+   * comes from a urlencoded form field, else the query string.
+   */
+  async function handlePostLogout(req: Request, res: Response): Promise<void> {
+    res.set('Cache-Control', 'no-store')
+    if (!isSameOriginRequest(req.headers, appOrigin)) {
+      res.status(403).json({ error: 'forbidden' })
+      return
+    }
+    let returnTo: string | undefined
+    if (isFormContentType(req.headers['content-type'])) {
+      if (req.body && typeof req.body === 'object') {
+        // The app already ran a body parser such as express.urlencoded().
+        returnTo = first((req.body as Record<string, unknown>).returnTo)
+      } else if (req.readable) {
+        try {
+          returnTo = returnToFromForm(await readLimitedBody(req, MAX_LOGOUT_BODY_BYTES))
+        } catch (err) {
+          if (!(err instanceof BodyTooLargeError)) throw err
+          res.set('Connection', 'close')
+          res.status(413).json({ error: 'payload_too_large' })
+          return
+        }
+      }
+    }
+    await handleLogout(req, res, returnTo ?? first(req.query.returnTo), 303)
   }
 
   async function populateSession(req: Request): Promise<void> {
@@ -185,7 +238,12 @@ export function ssojet(options: SsojetOptions = {}): RequestHandler {
     }
   }
 
-  async function handleLogout(req: Request, res: Response): Promise<void> {
+  async function handleLogout(
+    req: Request,
+    res: Response,
+    returnTo: string | undefined,
+    status: 302 | 303,
+  ): Promise<void> {
     let idToken: string | undefined
     const cookie = readSessionCookie(req)
     if (cookie) {
@@ -195,7 +253,6 @@ export function ssojet(options: SsojetOptions = {}): RequestHandler {
         // Anonymous: still clear whatever cookies are present.
       }
     }
-    const returnTo = first(req.query.returnTo)
     const { redirectTo } = await client.logout({
       ...(returnTo ? { returnTo } : {}),
       ...(idToken ? { idToken } : {}),
@@ -203,7 +260,7 @@ export function ssojet(options: SsojetOptions = {}): RequestHandler {
     clearSessionCookie(req, res, runtime.secure)
     clearTransactionCookie(res, runtime.secure)
     res.set('Cache-Control', 'no-store')
-    res.redirect(302, redirectTo)
+    res.redirect(status, redirectTo)
   }
 
   return (req, res, next) => {
