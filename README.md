@@ -306,7 +306,12 @@ app.use(
 
 Entries must be exact origins: scheme, host and optional port, with no path or
 trailing slash, and `https` except on `localhost`. A bad entry throws at
-startup. A `fetch()` from that origin also needs your own CORS setup.
+startup.
+
+Use a real form submit from that origin, not `fetch()`. The session cookie is
+`SameSite=Lax`, so a cross-site `fetch()` neither sends nor clears it (and
+would also need your own CORS setup). A top-level form POST clears it. A
+sibling subdomain of the same site is not affected by this.
 
 ### GET logout is deprecated
 
