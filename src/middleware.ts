@@ -113,7 +113,7 @@ export function ssojet(options: SsojetOptions = {}): RequestHandler {
   const runtime: Runtime = { client, secure: client.config.appBaseUrl.startsWith('https:') }
   const appOrigin = new URL(client.config.appBaseUrl).origin
   const allowGetLogout = options.logout?.allowGet ?? true
-  const warnOnGetLogout = options.logout?.warnOnGet ?? true
+  const warnOnGetLogout = options.logout?.warnOnGet ?? false
   // Off by default in 0.x so an app's own POST /auth/logout keeps running.
   // Turning GET off without saying otherwise implies the POST route.
   const servePostLogout = options.logout?.handlePost ?? !allowGetLogout

@@ -156,7 +156,7 @@ export function warnGetLogoutOnce(): void {
   console.warn(
     '[@ssojet/express] GET /auth/logout is deprecated and will be disabled by default in the ' +
       'next major version. Log out with a POST form instead, then set ' +
-      '`logout: { allowGet: false }`. To hide this message set `logout: { warnOnGet: false }`.',
+      '`logout: { allowGet: false }`. To hide this message remove `logout: { warnOnGet: true }`.',
   )
 }
 

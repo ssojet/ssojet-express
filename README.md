@@ -318,14 +318,16 @@ sibling subdomain of the same site is not affected by this.
 `GET /auth/logout` still works exactly as before, so existing
 `<a href="/auth/logout">` links keep working. It is deprecated because any
 other site can log your users out with it (for example with an `<img>` tag).
-The first GET logout in a process prints one `console.warn`.
+Set `logout: { warnOnGet: true }` to have the first GET logout in a process
+print one `console.warn` as a reminder to migrate. It is off by default, so
+your log output does not change.
 
 ```ts
 app.use(
   ssojet({
     logout: {
       allowGet: false, // GET /auth/logout answers 405 with `Allow: POST`
-      // warnOnGet: false, // or keep GET and silence the warning
+      // warnOnGet: true, // or keep GET and print a one-time reminder
     },
   }),
 )
@@ -334,7 +336,7 @@ app.use(
 | Option | Default | Effect |
 |---|---|---|
 | `logout.allowGet` | `true` | Serve `GET /auth/logout`. When `false`, GET answers `405` with `Allow: POST`. |
-| `logout.warnOnGet` | `true` | Print the one-time deprecation warning when GET is used. |
+| `logout.warnOnGet` | `false` | Print a one-time deprecation warning when GET is used. |
 | `logout.handlePost` | `false` (`true` when `allowGet` is `false`) | Serve `POST /auth/logout`. When `false`, POST passes through to your app. `allowGet: false` with `handlePost: false` throws at startup. |
 | `logout.trustedOrigins` | `[]` | Extra origins allowed to POST to `/auth/logout`. |
 
