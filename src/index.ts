@@ -11,6 +11,7 @@ export { ssojet } from './middleware.js'
 export { getAccessToken } from './token.js'
 export type {
   AuthorizationParamsOption,
+  LogoutOptions,
   SessionResponse,
   SSOJetRequestContext,
   SsojetOptions,

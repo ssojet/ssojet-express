@@ -51,6 +51,42 @@ export interface SsojetOptions {
    * The error can embed attacker-controlled IdP text: never render it as HTML.
    */
   onError?: (error: unknown, req: Request) => void
+  /** How `/auth/logout` may be called. See {@link LogoutOptions}. */
+  logout?: LogoutOptions
+}
+
+/** Options for `/auth/logout`. */
+export interface LogoutOptions {
+  /**
+   * Serve `GET /auth/logout` as well. Defaults to `true` so existing logout
+   * links keep working. A GET logout can be triggered by another site (for
+   * example with an `<img>` tag), so set this to `false` once the app logs out
+   * with a POST form; GET then answers `405` with `Allow: POST`.
+   * The next major version will default this to `false`.
+   */
+  allowGet?: boolean
+  /**
+   * Print a one-time deprecation warning (per process) the first time
+   * `GET /auth/logout` is used. Defaults to `false`, so log output is
+   * unchanged for existing apps. Set `true` to be reminded to migrate.
+   */
+  warnOnGet?: boolean
+  /**
+   * Serve `POST /auth/logout` (same-origin requests only, `303` redirect).
+   * Defaults to `false` in this release, so an app that defines its own
+   * `POST /auth/logout` keeps it; when `false`, POST requests pass through to
+   * the app as before. Defaults to `true` when `allowGet` is `false`.
+   * The next major version will default this to `true`.
+   */
+  handlePost?: boolean
+  /**
+   * Extra origins allowed to POST to `/auth/logout`, besides the origin of
+   * `appBaseUrl`. For a browser app served from another origin, e.g.
+   * `['https://app.example.com']`. Each entry must be a bare origin
+   * (`scheme://host[:port]`, no path or trailing slash) using https, except on
+   * localhost; anything else throws at startup.
+   */
+  trustedOrigins?: string[]
 }
 
 /** Shape of the `/auth/session` JSON response. It never contains tokens. */

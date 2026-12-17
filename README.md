@@ -90,12 +90,15 @@ import { ssojet, requiresAuth } from '@ssojet/express'
 
 const app = express()
 
-app.use(ssojet()) // reads the environment variables above
+// Reads the environment variables above. `allowGet: false` serves logout as
+// a same-origin POST only (see Logout).
+app.use(ssojet({ logout: { allowGet: false } }))
 
 app.get('/', (req, res) => {
   res.send(
     req.ssojet.isAuthenticated
-      ? `Welcome ${req.ssojet.user?.name}. <a href="/auth/logout">Log out</a>`
+      ? `Welcome ${req.ssojet.user?.name}.
+         <form method="post" action="/auth/logout"><button>Log out</button></form>`
       : '<a href="/auth/login">Log in</a>',
   )
 })
@@ -140,7 +143,8 @@ Browser ◀── session cookie ───────┘◀── /auth/callbac
 |---|---|
 | `GET /auth/login?returnTo=/path` | Redirects to SSOJet. `returnTo` must be a same-site path, otherwise it becomes `/`. Also forwards `connection_id`, `login_hint`, `connection`, `organization` and `prompt` (see [Per-customer login](#per-customer-login)). |
 | `GET /auth/callback` | Completes login, sets the session cookie, redirects to `returnTo`. Failures return `400` or `500` with `{ "error": "authentication_failed" }`. |
-| `GET /auth/logout?returnTo=/path` | Clears the cookies and redirects. |
+| `POST /auth/logout` | Served when `logout.handlePost` is on (or `logout.allowGet` is `false`); otherwise POST passes through to your app as before. Clears the cookies and redirects (`303`). Same-origin (or trusted-origin) requests only, otherwise `403`. `returnTo` from a form field or the query string. See [Logout](#logout). |
+| `GET /auth/logout?returnTo=/path` | **Deprecated.** Clears the cookies and redirects (`302`). On by default; turn it off with `logout: { allowGet: false }`. |
 | `GET /auth/session` | Always `200` JSON, never cached, never contains tokens. See below. |
 
 ### `GET /auth/session`
@@ -191,6 +195,7 @@ Every option is optional. Missing values are read from the environment.
 | `clockToleranceSec` | | Default 60. |
 | `sessionTtlSec` | | Default 86400 (24 hours). |
 | `onError` | | `(error, req) => void`, called when `/auth/callback` fails. Use it to log the cause. |
+| `logout` | | `{ allowGet?, warnOnGet?, handlePost?, trustedOrigins? }`. See [Logout](#logout). |
 
 Configuration is validated when `ssojet()` is called, so a missing variable fails at startup, not on the first login.
 
@@ -247,6 +252,104 @@ See [EXAMPLES.md](./EXAMPLES.md).
 `/auth/logout` clears the local application session. When SSOJet exposes the
 OIDC `end_session_endpoint`, full RP-initiated logout works automatically
 without an SDK update.
+
+Log out with a POST form:
+
+```ts
+app.use(ssojet({ logout: { allowGet: false } })) // or { handlePost: true } to keep GET too
+```
+
+```html
+<form method="post" action="/auth/logout">
+  <input type="hidden" name="returnTo" value="/goodbye" />
+  <button type="submit">Log out</button>
+</form>
+```
+
+In this release the SDK serves `POST /auth/logout` only when you ask for it,
+with `logout.handlePost: true` or `logout.allowGet: false` (which implies it).
+Otherwise POST requests pass through to your app exactly as in earlier
+versions, so an app that defines its own `POST /auth/logout` keeps it. The
+next major version will serve POST by default.
+
+`POST /auth/logout` answers `303 See Other` with the same redirect the GET
+route gives. `returnTo` is read from the form field, else from the query
+string, and goes through the same open-redirect check as login. No body
+parser is needed; if the app already runs `express.urlencoded()`, its parsed
+body is used. Form bodies over 4 KB are refused with `413`.
+
+**Cross-site request protection.** The POST route only accepts requests from
+your own origin, using standard origin verification (OWASP CSRF Prevention
+Cheat Sheet, "Fetch Metadata" and "Verifying Origin With Standard Headers"):
+
+1. `Sec-Fetch-Site: same-origin` or `none` is accepted. `same-site` and
+   `cross-site` are accepted only when `Origin` is in `logout.trustedOrigins`.
+2. Without it, `Origin` must equal the origin of `APP_BASE_URL` or be in
+   `logout.trustedOrigins`.
+3. With neither header, `Referer` must be on one of those origins.
+4. Otherwise the answer is `403` and the session is left alone.
+
+No CSRF token is needed: browsers set these headers and page scripts cannot
+forge them. Behind a proxy, `APP_BASE_URL` must be the public URL users see.
+
+**A browser app on another origin.** If your front end is served from a
+different origin than the Express app (for example `https://app.example.com`
+calling `https://api.example.com`), list it:
+
+```ts
+app.use(
+  ssojet({
+    logout: { allowGet: false, trustedOrigins: ['https://app.example.com'] },
+  }),
+)
+```
+
+Entries must be exact origins: scheme, host and optional port, with no path or
+trailing slash, and `https` except on `localhost`. A bad entry throws at
+startup.
+
+Use a real form submit from that origin, not `fetch()`. The session cookie is
+`SameSite=Lax`, so a cross-site `fetch()` neither sends nor clears it (and
+would also need your own CORS setup). A top-level form POST clears it. A
+sibling subdomain of the same site is not affected by this.
+
+### GET logout is deprecated
+
+`GET /auth/logout` still works exactly as before, so existing
+`<a href="/auth/logout">` links keep working. It is deprecated because any
+other site can log your users out with it (for example with an `<img>` tag).
+Set `logout: { warnOnGet: true }` to have the first GET logout in a process
+print one `console.warn` as a reminder to migrate. It is off by default, so
+your log output does not change.
+
+```ts
+app.use(
+  ssojet({
+    logout: {
+      allowGet: false, // GET /auth/logout answers 405 with `Allow: POST`
+      // warnOnGet: true, // or keep GET and print a one-time reminder
+    },
+  }),
+)
+```
+
+| Option | Default | Effect |
+|---|---|---|
+| `logout.allowGet` | `true` | Serve `GET /auth/logout`. When `false`, GET answers `405` with `Allow: POST`. |
+| `logout.warnOnGet` | `false` | Print a one-time deprecation warning when GET is used. |
+| `logout.handlePost` | `false` (`true` when `allowGet` is `false`) | Serve `POST /auth/logout`. When `false`, POST passes through to your app. `allowGet: false` with `handlePost: false` throws at startup. |
+| `logout.trustedOrigins` | `[]` | Extra origins allowed to POST to `/auth/logout`. |
+
+**Migrating.** Replace logout links with the form above, then set
+`logout: { allowGet: false }`. If your app has its own `POST /auth/logout`
+route, remove it first, since the SDK answers that path once POST is on. The
+next major version will default `allowGet` to `false` and `handlePost` to
+`true`. A deprecated link looks like this and keeps working until then:
+
+```html
+<!-- Deprecated: works while logout.allowGet is true (the default in 0.x). -->
+<a href="/auth/logout">Log out</a>
+```
 
 ## Related SDKs
 
