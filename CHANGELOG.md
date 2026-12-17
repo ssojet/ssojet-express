@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/ssojet/ssojet-express/compare/express-v0.2.0...express-v0.3.0) (2026-12-17)
+
+
+### Features
+
+* POST /auth/logout with an origin check; GET unchanged by default ([#8](https://github.com/ssojet/ssojet-express/issues/8)) ([70d1a48](https://github.com/ssojet/ssojet-express/commit/70d1a482462f6ede303714b2fb7a96bddaa6d75c))
+
 ## [0.2.0](https://github.com/ssojet/ssojet-express/compare/express-v0.1.1...express-v0.2.0) (2026-12-15)
 
 
